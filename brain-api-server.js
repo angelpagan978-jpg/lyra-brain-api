@@ -18,6 +18,13 @@ const app = express();
 const httpServer = createServer(app);
 
 // Allowed origins for CORS
+// Extra origins can be added at deploy time without a code change:
+//   EXTRA_ALLOWED_ORIGINS="https://lyra.example.com,https://my-tunnel.trycloudflare.com"
+const EXTRA_ALLOWED_ORIGINS = (process.env.EXTRA_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map(o => o.trim())
+  .filter(Boolean);
+
 const ALLOWED_ORIGINS = [
   'https://lyra-mind-stream.lovable.app',
   'https://brain.lyradash.site',
@@ -25,26 +32,36 @@ const ALLOWED_ORIGINS = [
   'https://2b425631-301b-479c-9351-6a6eceab8b79.lovableproject.com',
   'http://localhost:3000',
   'http://localhost:5173',
+  ...EXTRA_ALLOWED_ORIGINS,
 ];
+
+// Domain suffixes that are always allowed (Lovable previews + Cloudflare tunnels).
+// Mobile access goes through a cloudflared URL, so tunnel origins must pass CORS
+// or every request from the phone fails and the UI reports the link as severed.
+const ALLOWED_ORIGIN_SUFFIXES = [
+  '.lovable.app',
+  '.lovableproject.com',
+  '.trycloudflare.com',
+  '.cfargotunnel.com',
+];
+
+// Shared origin check used by both the REST CORS middleware and socket.io
+const isOriginAllowed = (origin) => {
+  // Allow requests with no origin (curl, mobile apps, native webviews, etc.)
+  if (!origin) return true;
+  if (ALLOWED_ORIGINS.includes(origin)) return true;
+  return ALLOWED_ORIGIN_SUFFIXES.some(suffix => origin.endsWith(suffix));
+};
+
+const originCallback = (origin, callback) => {
+  if (isOriginAllowed(origin)) return callback(null, true);
+  console.warn(`CORS rejected origin: ${origin}`);
+  callback(new Error('Not allowed by CORS'));
+};
 
 // CORS middleware
 const corsMiddleware = cors({
-  origin: (origin, callback) => {
-    // Allow requests with no origin (curl, mobile apps, etc.)
-    if (!origin) return callback(null, true);
-    
-    // Check exact match
-    if (ALLOWED_ORIGINS.includes(origin)) {
-      return callback(null, true);
-    }
-    
-    // Allow Lovable subdomains
-    if (origin.endsWith('.lovable.app') || origin.endsWith('.lovableproject.com')) {
-      return callback(null, true);
-    }
-    
-    callback(new Error('Not allowed by CORS'));
-  },
+  origin: originCallback,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin', 'Sec-WebSocket-Protocol'],
   credentials: true,
@@ -246,15 +263,7 @@ app.get('/', (req, res) => {
 const io = new Server(httpServer, {
   path: '/ws',
   cors: {
-    origin: (origin, callback) => {
-      if (!origin) return callback(null, true);
-      if (ALLOWED_ORIGINS.includes(origin) || 
-          origin.endsWith('.lovable.app') || 
-          origin.endsWith('.lovableproject.com')) {
-        return callback(null, true);
-      }
-      callback(new Error('Not allowed by CORS'));
-    },
+    origin: originCallback,
     methods: ['GET', 'POST'],
     credentials: true,
     allowedHeaders: ['Content-Type', 'Authorization', 'Sec-WebSocket-Protocol']
